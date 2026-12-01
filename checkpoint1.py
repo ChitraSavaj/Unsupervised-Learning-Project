@@ -9,7 +9,7 @@ from sklearn.preprocessing import MinMaxScaler
 from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
 from sklearn.cluster import KMeans, AgglomerativeClustering
-from sklearn.metrics import silhouette_score, adjusted_rand_score, normalized_mutual_info_score
+from sklearn.metrics import silhouette_score, davies_bouldin_score, adjusted_rand_score, normalized_mutual_info_score
 
 OUT = Path("plots")
 OUT.mkdir(exist_ok=True)
@@ -163,74 +163,110 @@ def purity_score(y_true, y_pred):
     ct = pd.crosstab(y_pred, y_true)
     return ct.max(axis=1).sum() / len(y_true), ct
 
-# Tune K-Means: sweep k
-ks = [5, 10, 15, 20, 25, 30]
-inertias, km_sils = [], []
+# Tune K-Means purely unsupervised: sweep k=5..60 and pick geometric Elbow knee
+ks = list(range(5, 65, 5))
+inertias, km_sils, km_dbis = [], [], []
 for k in ks:
     km = KMeans(n_clusters=k, n_init=20, random_state=SEED).fit(X_train_pca)
     inertias.append(km.inertia_)
     km_sils.append(silhouette_score(X_train_pca, km.labels_))
+    km_dbis.append(davies_bouldin_score(X_train_pca, km.labels_))
 
-# Tune Hierarchical: compare linkages at k=20
+# Geometric knee: point with max perpendicular distance to the chord (k_min -> k_max)
+xn = (np.array(ks, float) - ks[0]) / (ks[-1] - ks[0])
+yn = (np.array(inertias, float) - min(inertias)) / (max(inertias) - min(inertias))
+knee_dist = np.abs((yn[-1] - yn[0]) * xn - (xn[-1] - xn[0]) * yn + xn[-1] * yn[0] - yn[-1] * xn[0])
+best_k = ks[int(np.argmax(knee_dist))]
+print(f"\nData-driven Elbow knee -> best_k = {best_k} (no labels used)")
+
+# Tune Hierarchical: compare linkages at k=best_k
 linkages = ["ward", "complete", "average"]
 hc_sils = [
-    silhouette_score(X_train_pca, AgglomerativeClustering(n_clusters=20, linkage=lk).fit_predict(X_train_pca))
+    silhouette_score(X_train_pca, AgglomerativeClustering(n_clusters=best_k, linkage=lk).fit_predict(X_train_pca))
     for lk in linkages
 ]
 best_linkage = linkages[int(np.argmax(hc_sils))]
 
-fig, axes = plt.subplots(1, 3, figsize=(15, 4))
-axes[0].plot(ks, inertias, "o-")
-axes[0].axvline(20, color="crimson", ls="--", alpha=0.6, label="Selected k=20")
-axes[0].set(title="K-Means Elbow Method", xlabel="k", ylabel="Inertia")
+fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
+axes[0].plot(ks, inertias, "o-", label="Inertia")
+axes[0].plot([ks[0], ks[-1]], [inertias[0], inertias[-1]], "k:", alpha=0.5, label="Chord")
+axes[0].axvline(best_k, color="crimson", ls="--", alpha=0.7, label=f"Elbow knee k={best_k}")
+axes[0].set(title="K-Means Geometric Elbow (Unsupervised)", xlabel="k", ylabel="Inertia")
 axes[0].legend(fontsize=8)
-axes[1].plot(ks, km_sils, "o-")
-axes[1].axvline(20, color="crimson", ls="--", alpha=0.6, label="Selected k=20")
-axes[1].set(title="K-Means Silhouette vs k", xlabel="k", ylabel="Silhouette")
-axes[1].legend(fontsize=8)
+
+axes[1].plot(ks, km_sils, "o-", color="#4c72b0", label="Silhouette (↑)")
+axes[1].axvline(best_k, color="crimson", ls="--", alpha=0.7)
+ax_dbi = axes[1].twinx()
+ax_dbi.plot(ks, km_dbis, "s--", color="#dd8452", label="Davies-Bouldin (↓)")
+axes[1].set(title="Internal Metrics vs k (No Labels)", xlabel="k", ylabel="Silhouette")
+ax_dbi.set_ylabel("Davies-Bouldin", color="#dd8452")
+axes[1].legend(loc="upper left", fontsize=8)
+ax_dbi.legend(loc="upper right", fontsize=8)
+
 bars = axes[2].bar(linkages, hc_sils, color=["#4c72b0", "#55a868", "#c44e52"])
 axes[2].bar_label(bars, fmt="%.3f", padding=2, fontsize=9)
-axes[2].set(title="Hierarchical Silhouette (k=20)", xlabel="Linkage", ylabel="Silhouette", ylim=(0, max(hc_sils) * 1.15))
+axes[2].set(title=f"Hierarchical Silhouette (k={best_k})", xlabel="Linkage", ylabel="Silhouette", ylim=(0, max(hc_sils) * 1.15))
 fig.tight_layout()
 fig.savefig(OUT / "04_clustering_tuning.png", dpi=150)
 plt.close(fig)
 
-# Final models at k=20 (matches 20 known individuals; best Silhouette plateau)
-km_labels = KMeans(n_clusters=20, n_init=20, random_state=SEED).fit_predict(X_train_pca)
-hc_labels = AgglomerativeClustering(n_clusters=20, linkage=best_linkage).fit_predict(X_train_pca)
+# Final models at data-driven best_k
+km_labels = KMeans(n_clusters=best_k, n_init=20, random_state=SEED).fit_predict(X_train_pca)
+hc_labels = AgglomerativeClustering(n_clusters=best_k, linkage=best_linkage).fit_predict(X_train_pca)
 
-print(f"\nBest Hierarchical linkage: {best_linkage} (sil={max(hc_sils):.3f})")
-print(f"{'Method':<22} {'Sil':>6} {'ARI':>6} {'NMI':>6} {'Purity':>7}")
-for name, pred in [("K-Means (k=20)", km_labels), (f"Hierarchical ({best_linkage})", hc_labels)]:
+print(f"Best Hierarchical linkage: {best_linkage} (sil={max(hc_sils):.3f})")
+print(f"{'Method':<24} {'Sil':>6} {'DBI':>6} {'ARI':>6} {'NMI':>6} {'Purity':>7}")
+for name, pred in [(f"K-Means (k={best_k})", km_labels), (f"Hierarchical ({best_linkage}, k={best_k})", hc_labels)]:
     pur, ct = purity_score(y_train, pred)
     sil = silhouette_score(X_train_pca, pred)
+    dbi = davies_bouldin_score(X_train_pca, pred)
     ari = adjusted_rand_score(y_train, pred)
     nmi = normalized_mutual_info_score(y_train, pred)
-    print(f"{name:<22} {sil:6.3f} {ari:6.3f} {nmi:6.3f} {pur:7.3f}")
+    print(f"{name:<24} {sil:6.3f} {dbi:6.3f} {ari:6.3f} {nmi:6.3f} {pur:7.3f}")
 
-# Per-cluster purity summary for the stronger method
-_, ct_hc = purity_score(y_train, hc_labels)
+# Per-cluster purity summary (K-Means)
+_, ct_km = purity_score(y_train, km_labels)
 cluster_summary = pd.DataFrame({
-    "size": ct_hc.sum(axis=1),
-    "dominant_person": [names[c] for c in ct_hc.idxmax(axis=1)],
-    "dominant_count": ct_hc.max(axis=1),
-    "purity": (ct_hc.max(axis=1) / ct_hc.sum(axis=1)).round(3),
+    "size": ct_km.sum(axis=1),
+    "dominant_person": [names[c] for c in ct_km.idxmax(axis=1)],
+    "dominant_count": ct_km.max(axis=1),
+    "purity": (ct_km.max(axis=1) / ct_km.sum(axis=1)).round(3),
 })
-print("\nHierarchical cluster composition:")
+print(f"\nK-Means (k={best_k}) cluster composition:")
 print(cluster_summary.to_string())
 
 # 2D clustering visualizations (projected onto t-SNE with cluster/person ID labels)
 fig, axes = plt.subplots(1, 3, figsize=(16, 5))
 for ax, col, title, fmt in [
     (axes[0], y_train, "True Labels (20 People: 1a–1t)", lambda i: names[i]),
-    (axes[1], km_labels, "K-Means Clusters (C0–C19)", lambda i: f"C{i}"),
-    (axes[2], hc_labels, f"Hierarchical ({best_linkage}, C0–C19)", lambda i: f"C{i}"),
+    (axes[1], km_labels, f"K-Means Clusters (C0–C{best_k - 1})", lambda i: f"C{i}"),
+    (axes[2], hc_labels, f"Hierarchical ({best_linkage}, C0–C{best_k - 1})", lambda i: f"C{i}"),
 ]:
     ax.scatter(X_train_tsne[:, 0], X_train_tsne[:, 1], c=col, cmap="tab20", s=20)
     label_centers(ax, X_train_tsne, col, fmt)
     ax.set(title=title, xlabel="t-SNE 1", ylabel="t-SNE 2")
 fig.tight_layout()
 fig.savefig(OUT / "05_clustering_2d.png", dpi=150)
+plt.close(fig)
+
+# Visual example: 1 pure cluster vs. 1 mixed cluster (shows why different people land together)
+pure_c = int(cluster_summary["purity"].idxmax())
+mixed_c = int(cluster_summary["purity"].idxmin())
+fig, axes = plt.subplots(2, 6, figsize=(12, 4.8))
+for row, (cid, tag) in enumerate([(pure_c, "Pure"), (mixed_c, "Mixed")]):
+    idxs = np.where(km_labels == cid)[0]
+    pick = idxs[np.linspace(0, len(idxs) - 1, min(6, len(idxs)), dtype=int)]
+    pur_val = cluster_summary.loc[cid, "purity"]
+    for col, ax in enumerate(axes[row]):
+        if col < len(pick):
+            i = pick[col]
+            ax.imshow(X_train[i].reshape(112, 92), cmap="gray")
+            ax.set_title(f"Person: {names[y_train[i]]}", fontsize=9)
+        ax.axis("off")
+    axes[row, 0].set_ylabel(f"{tag} C{cid}\n(purity={pur_val:.0%})", fontsize=10, fontweight="bold")
+fig.suptitle(f"Inside K-Means Clusters: Pure (C{pure_c}, {cluster_summary.loc[pure_c, 'purity']:.0%}) vs. Mixed (C{mixed_c}, {cluster_summary.loc[mixed_c, 'purity']:.0%})")
+fig.tight_layout()
+fig.savefig(OUT / "05b_cluster_examples.png", dpi=150)
 plt.close(fig)
 
 # --- Sanity checks ---
@@ -241,5 +277,6 @@ assert 0 <= purity_score(y_train, km_labels)[0] <= 1
 assert all((OUT / f).exists() for f in [
     "01_sample_faces.png", "01b_dataset_insights.png", "02_split_distribution.png",
     "03_dim_reduction.png", "04_clustering_tuning.png", "05_clustering_2d.png",
+    "05b_cluster_examples.png",
 ])
 print("\nAll checks passed. Plots saved to plots/")

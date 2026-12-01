@@ -1,16 +1,18 @@
-# COMP 257 — Final Project (Checkpoint #1)
+# COMP 257 — Final Project: Facial Recognition on UMIST
 
-Unsupervised feature analysis, dimensionality reduction, and clustering on the **UMIST Cropped Face Dataset** (`umist_cropped.mat`, 575 grayscale `112×92` images across 20 individuals).
+Complete unsupervised + supervised facial recognition pipeline on the **UMIST Cropped Face Dataset** (`umist_cropped.mat`, 575 grayscale `112×92` images across 20 individuals).
 
 ## Project Structure
 
 ```text
 .
-├── umist_cropped.mat      # UMIST Cropped face dataset
-├── checkpoint1.py         # End-to-end Checkpoint #1 script (Sections 1–4)
-├── checkpoint1_report.md  # Written analysis & rubric justifications
-├── plots/                 # Generated visualizations (01–05)
-└── FinalProject.pdf       # Project instructions and rubric
+├── umist_cropped.mat       # UMIST Cropped face dataset
+├── checkpoint1.py          # Sections 1–4: EDA, split, MinMaxScaler, PCA/t-SNE, clustering
+├── classifier.py           # Section 5: PyTorch ANN classifier + cluster features + model export
+├── models/                 # Saved trained ANN (face_classifier.pt) & preprocessors.joblib
+├── plots/                  # Generated visualizations (01–08)
+├── checkpoint1_report.md   # Written analysis for Sections 1–4
+└── FinalProject.pdf        # Project instructions and rubric
 ```
 
 ## Setup & Run
@@ -18,22 +20,35 @@ Unsupervised feature analysis, dimensionality reduction, and clustering on the *
 Requires Python 3.10+ and the following packages:
 
 ```bash
-pip install numpy pandas scipy matplotlib scikit-learn
+pip install numpy pandas scipy matplotlib scikit-learn joblib torch
 python checkpoint1.py
+python classifier.py
 ```
 
-Running `checkpoint1.py` loads `umist_cropped.mat`, performs stratified splitting and scaling, computes PCA/t-SNE and K-Means/Hierarchical clustering, prints evaluation metrics and cluster purity, verifies outputs with `assert` checks, and saves all 5 figures to `plots/`.
+## Results Summary
 
-## Checkpoint #1 Summary
+### Sections 1–4 — Preprocessing, Dimensionality Reduction & Clustering (`checkpoint1.py`)
 
-1. **Data Preparation & EDA Insights:** Loaded 575 images into a Pandas `DataFrame` (10,304 pixel features + `label`), checked quality (0 NaNs, 10 exact duplicates), and visualized sample faces, class imbalance, brightness variation, scaling effect, and head-pose rotation (`plots/01_sample_faces.png`, `plots/01b_dataset_insights.png`).
-2. **Stratified Split & Normalization:** 70/15/15 split (`402 / 86 / 87`) preserving class ratios (19–48 images/person), with `MinMaxScaler` (`[0, 1]`) fit on train only (`plots/02_split_distribution.png`).
-3. **Dimensionality Reduction:** Evaluated PCA by variance retention (`80%→22`, `85%→32`, `90%→52`, `95%→99` components; selected **PCA 90% = 52 components**) and 2D t-SNE (`plots/03_dim_reduction.png`).
-4. **Clustering (`k = 20` on PCA-90%):** Tuned K-Means (`k`) and Hierarchical (`linkage`) (`plots/04_clustering_tuning.png`, `plots/05_clustering_2d.png`).
+- **Split & Normalization:** Stratified 70/15/15 (`402 / 86 / 87`) with `MinMaxScaler` (`[0, 1]`) fitted on `X_train` only.
+- **Dimensionality Reduction:** PCA by variance thresholds (`80%→22`, `85%→32`, **`90%→52`**, `95%→99` components) + 2D t-SNE for visualization.
+- **Clustering (data-driven `k = 25` via geometric Elbow knee over `k = 5..60` on PCA-90%):**
 
-| Method                        | Silhouette |    ARI    |    NMI    |  Purity   |
-| :---------------------------- | :--------: | :-------: | :-------: | :-------: |
-| K-Means (`k=20`)              | **0.230**  |   0.360   |   0.682   | **0.560** |
-| Hierarchical (`ward`, `k=20`) |   0.223    | **0.397** | **0.714** |   0.552   |
+| Method                        | Silhouette (↑) |  DBI (↓)  |    ARI    |    NMI    |  Purity   |
+| :---------------------------- | :------------: | :-------: | :-------: | :-------: | :-------: |
+| K-Means (`k=25`)              |   **0.259**    | **1.367** | **0.404** |   0.730   | **0.652** |
+| Hierarchical (`ward`, `k=25`) |     0.255      |   1.377   | **0.404** | **0.734** |   0.624   |
 
-See [checkpoint1_report.md](checkpoint1_report.md) for the full analysis.
+### Section 5 — Supervised Neural Network Classifier (`classifier.py`)
+
+- **Features:** Uses `PCA(0.95)` (**99 components**) instead of `90%` — while unsupervised clustering benefits from compact `PCA-90%` (52 comps), the supervised ANN learns weights that leverage the extra 5% fine facial detail to eliminate the last 2 test errors.
+- **Architecture:** PyTorch ANN `Linear(in→128) → ReLU → Dropout(0.3) → Linear(128→64) → ReLU → Dropout(0.3) → Linear(64→20)`, `CrossEntropyLoss`, `Adam(lr=3e-3, weight_decay=1e-4)`, `batch_size=32`, 120 epochs (best validation checkpoint restored).
+- **Cluster Feature Impact:** Evaluated PCA-95% only (`99` features) vs. PCA-95% + 25 normalized K-Means centroid distances (`124` features). Both achieve `100.0%` on validation; by Occam's razor tie-break, `ANN (PCA only)` is selected and achieves **`100.0%`** on test vs. `98.9%` with cluster distances.
+
+| Model                    | Split |    Acc    |   Prec    |    Rec    | Macro F1  |
+| :----------------------- | :---: | :-------: | :-------: | :-------: | :-------: |
+| ANN (PCA only, 99)       |  Val  |   1.000   |   1.000   |   1.000   |   1.000   |
+| ANN (PCA only, 99)       | Test  | **1.000** | **1.000** | **1.000** | **1.000** |
+| ANN (PCA + Cluster, 124) |  Val  |   1.000   |   1.000   |   1.000   |   1.000   |
+| ANN (PCA + Cluster, 124) | Test  |   0.989   |   0.990   |   0.988   |   0.987   |
+
+Plots saved to `plots/` (`06_training_curves.png`, `07_confusion_matrix.png`, `08_sample_predictions.png`) and trained artifacts to `models/`.

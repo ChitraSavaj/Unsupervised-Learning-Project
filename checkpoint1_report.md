@@ -50,9 +50,9 @@ Each image has **10,304 dimensions**, making raw-pixel clustering slow and vulne
 - **K-Means:** Fast, centroid-based partitioning baseline that works well on compact, Euclidean PCA features.
 - **Hierarchical Clustering (Agglomerative):** Deterministic bottom-up merging without random initialization sensitivity; well-suited for face manifolds where individuals form sequential pose chains.
 
-### 4.2 Hyperparameter Tuning
-- **K-Means (`k`):** Swept `k ∈ {5, 10, 15, 20, 25, 30}` using the Elbow curve (inertia) and Silhouette score. Inertia flattens smoothly around `k = 15–20`; Silhouette continues rising at `k = 25–30` because individuals naturally split into pose-based sub-clusters, so we selected **`k = 20`** to match the 20 known individuals.
-- **Hierarchical (`linkage`):** Compared `ward`, `complete`, and `average` at `k = 20`. **Ward linkage** achieved the highest Silhouette score (`0.223`) because minimizing within-cluster variance matches the continuous pose clusters in PCA space.
+### 4.2 Hyperparameter Tuning (Unsupervised)
+- **K-Means (`k`):** Swept `k ∈ {5, 10, …, 60}` without using labels. Because face pose rotations form continuous arcs rather than isolated spheres, the inertia curve is smooth while Silhouette increases and Davies-Bouldin decreases steadily with `k`. To select `k` objectively without label leakage, we computed the **geometric Elbow knee** (maximum perpendicular distance to the chord from `k=5` to `k=60`), which selected **`k = 25`**. Physically, `k = 25` accommodates the 20 subjects plus a few pose-split sub-clusters without over-fragmenting the dataset.
+- **Hierarchical (`linkage`):** Compared `ward`, `complete`, and `average` at `k = 25`. **Ward linkage** achieved the highest Silhouette score (`0.255`) because minimizing within-cluster variance matches the continuous pose clusters in PCA space.
 
 ![Clustering Tuning](plots/04_clustering_tuning.png)
 
@@ -60,17 +60,17 @@ Each image has **10,304 dimensions**, making raw-pixel clustering slow and vulne
 In 10,304-pixel space, pairwise Euclidean distances concentrate and become dominated by background, lighting, and head angle. Reducing to **PCA-90% (52 components)** removes high-frequency noise and redundant correlated pixels, speeding up clustering and making Euclidean distances meaningful. Remaining overlap is driven by **pose variation** (left profile vs. frontal vs. right profile), where two different people facing the same direction can be closer in pixel space than two opposite profiles of the same person.
 
 ### 4.4 Results & Cluster Purity Analysis
-Evaluated on `X_train_pca` (`n = 402`, `k = 20`, 52 PCA components):
+Evaluated on `X_train_pca` (`n = 402`, data-driven `k = 25`, 52 PCA components):
 
-| Method | Silhouette | ARI | NMI | Overall Purity |
-| :--- | :---: | :---: | :---: | :---: |
-| K-Means (`k=20`) | **0.230** | 0.360 | 0.682 | **0.560** |
-| **Hierarchical (`ward`, `k=20`)** | 0.223 | **0.397** | **0.714** | 0.552 |
+| Method | Silhouette (↑) | DBI (↓) | ARI | NMI | Overall Purity |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **K-Means (`k=25`)** | **0.259** | **1.367** | **0.404** | 0.730 | **0.652** |
+| Hierarchical (`ward`, `k=25`) | 0.255 | 1.377 | **0.404** | **0.734** | 0.624 |
 
-- **Comparison:** Both methods improve under `MinMaxScaler` + `PCA(0.90)`. **Hierarchical (`ward`)** leads on label alignment (**ARI `0.397`, NMI `0.714`**), while **K-Means** edges slightly ahead on Silhouette (`0.230`) and overall Purity (`0.560`).
-- **Cluster Composition (Hierarchical Ward):**
-  - **100% pure clusters:** 6 of 20 clusters are completely pure — `C8` (`1a`), `C9` (`1k`), `C11` (`1a`), `C14` (`1t`), `C17` (`1s`), and `C18` (`1k`), plus `C6` (`1b`, 83.3%).
-  - **Pose-split identities:** Some individuals split into two pure clusters by head angle (e.g., `1a` in `C8` and `C11`; `1k` in `C9` and `C18`).
-  - **Mixed clusters (26%–40% purity):** Clusters `C4` (`1q`, 26.7%) and `C16` (`1r`, 26.1%) mix multiple individuals sharing similar profile poses/lighting. This confirms that unsupervised pixel clustering captures pose + identity together, motivating the **supervised neural network classifier** in the next phase.
+- **Comparison:** Moving from a hardcoded `k = 20` to the data-driven **`k = 25`** improved every metric (K-Means Purity jumped from `56.0%` to **`65.2%`**, Silhouette from `0.230` to `0.259`, and DBI dropped from `1.498` to `1.367`). K-Means leads slightly on Silhouette, DBI, and Purity, while Ward Hierarchical edges ahead on NMI (`0.734`).
+- **Cluster Composition (K-Means, `k = 25`):**
+  - **100% pure clusters:** **13 of 25 clusters** are completely pure (`C0`, `C2`, `C3`, `C4`, `C5`, `C6`, `C10`, `C14`, `C16`, `C18`, `C19`, `C21`, `C24`), plus `C13` (`1b`, 90.9%).
+  - **Pose-split identities:** Individuals with wide head rotations split into clean pose-specific clusters (e.g., `1a` in `C4`, `C6`, `C18`; `1k` in `C0` and `C19`; `1e` in `C2` and `C3`).
+  - **Mixed clusters (19%–37% purity):** Clusters `C8` (`1n`, 19.0%) and `C17` (`1p`, 28.6%) mix visually similar subjects sharing similar profile angles/lighting. This confirms that unsupervised pixel clustering captures pose + identity together, motivating the **supervised neural network classifier** in Section 5.
 
 ![Clustering 2D](plots/05_clustering_2d.png)
