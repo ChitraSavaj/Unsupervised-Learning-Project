@@ -40,8 +40,8 @@ X_train_s = scaler.fit_transform(X_train)
 X_val_s = scaler.transform(X_val)
 X_test_s = scaler.transform(X_test)
 
-# PCA 95% (99 comps): supervised ANN leverages fine facial detail without Euclidean clustering noise
-pca = PCA(n_components=0.95, random_state=SEED)
+# PCA 90% (52 comps): supervised ANN leverages fine facial detail without Euclidean clustering noise
+pca = PCA(n_components=0.90, random_state=SEED)
 X_train_pca = pca.fit_transform(X_train_s)
 X_val_pca = pca.transform(X_val_s)
 X_test_pca = pca.transform(X_test_s)
